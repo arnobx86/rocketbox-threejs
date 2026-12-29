@@ -15,7 +15,9 @@
 // And at the phone size, with the viewer open:
 //
 // - the clips cannot load: the message is back after Next and Back onto the
-//   avatar on screen, and an avatar whose clips loaded shows none.
+//   avatar on screen, and an avatar whose clips loaded shows none;
+// - the next avatar's clips arrive after Back: the clip, its Loop and in-place
+//   switches and Copy link still match the avatar on screen.
 //
 //   npm run demo:test:retry                     starts Vite on a free port itself
 //   DEMO_URL=http://localhost:5173/ npm run demo:test:retry
@@ -279,6 +281,60 @@ async function animationStatusAfterBack(size, animationsFail) {
   await context.close();
 }
 
+async function lateClipsAfterBack(size) {
+  const { context, page, ids, click } = await open(size, 0);
+  const female = ids.find((id) => id.startsWith('Female'));
+  await click(female);
+  await page.waitForFunction((id) => document.body.dataset.ready === id, female, { timeout: 30_000 });
+  // No clipboard: Copy link then shows the link in a field.
+  await page.evaluate(() => Object.defineProperty(window.navigator, 'clipboard', { value: undefined }));
+  // A clip other than `idle`, with both switches off: `idle` turns them on.
+  await page.locator('label[for="anim-cat-walk"]').click();
+  await page.locator('label[for="clip-walk"]').click();
+  await page.locator('#anim-loop').click();
+  await page.locator('#anim-inplace').click();
+  const read = () =>
+    page.evaluate(() => {
+      document.getElementById('copy-link').click();
+      const pressed = (id) => document.getElementById(id).getAttribute('aria-pressed');
+      const link = new URL(document.getElementById('share-url').value).searchParams;
+      return {
+        clip: window.rocketboxDemo.animation().clip,
+        loop: pressed('anim-loop'),
+        inPlace: pressed('anim-inplace'),
+        link: ['anim', 'loop', 'inplace'].map((name) => `${name}=${link.get(name)}`).join('&'),
+      };
+    });
+  const before = await read();
+
+  // Hold the next avatar's clips until the visitor is back.
+  let release;
+  const released = new Promise((resolve) => (release = resolve));
+  const clips = /\/animations\/.*-male\.glb(?:\?.*)?$/;
+  await page.route(clips, async (route) => {
+    await released;
+    await route.continue();
+  });
+  const asked = page.waitForRequest(clips, { timeout: 30_000 });
+  const arrived = page.waitForEvent('requestfinished', { predicate: (request) => clips.test(request.url()), timeout: 30_000 });
+  await page.locator('#next').click();
+  await asked;
+  await page.locator('#prev').click();
+  await page.waitForFunction((id) => document.body.dataset.ready === id, female, { timeout: 15_000 });
+  release();
+  await arrived;
+  // Time to read the clips and drop the load.
+  await page.waitForTimeout(1500);
+  const after = await read();
+  check(
+    size,
+    'clips that arrive after Next and Back leave the clip, its switches and Copy link alone',
+    before.clip === 'walk' && before.loop === 'false' && before.inPlace === 'false' && JSON.stringify(after) === JSON.stringify(before),
+    { before, after },
+  );
+  await context.close();
+}
+
 try {
   if (!process.env.DEMO_URL) {
     const { createServer } = await import('vite');
@@ -298,6 +354,7 @@ try {
     for (const scenario of [failsOnceThenNextAvatar, failsOnceThenTryAgain, failsTwice, offline, cannotStart]) await scenario(size);
   }
   for (const failed of [true, false]) await animationStatusAfterBack(SIZES[0], failed);
+  await lateClipsAfterBack(SIZES[0]);
 } catch (err) {
   console.error(err);
   failed = true;

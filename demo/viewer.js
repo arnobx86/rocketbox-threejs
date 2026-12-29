@@ -443,7 +443,11 @@ export function createViewer({ avatars, navigate, viewerHref }) {
     refreshSnippet();
   }
 
-  /** Sets up the clips for a freshly loaded avatar. */
+  /**
+   * Sets up the clips for a freshly loaded avatar. `start` is what to play on
+   * it: the caller applies it, since a load that is dropped must leave `anim`
+   * and the buttons as they were.
+   */
   async function attachAnimator(record, avatar, keepClip) {
     const own = clipSkeletonFor(avatar);
     const skeleton = own ?? (record.gender === 'male' ? 'male' : 'female');
@@ -451,18 +455,16 @@ export function createViewer({ avatars, navigate, viewerHref }) {
     const animator = new AvatarAnimator(avatar, { fade: anim.fade });
     // this load's URL: a clip and the loop and in-place switches when it names them
     const asked = animParams(loadParams);
-    if (asked.anim !== null) anim.clip = asked.anim;
-    else if (!keepClip) anim.clip = 'idle';
-    if (asked.inPlace !== null) {
-      anim.inPlace = asked.inPlace;
-      $('anim-inplace').setAttribute('aria-pressed', String(anim.inPlace));
-    }
-    if (!set.get(anim.clip)) anim.clip = 'idle';
-    const info = set.info(anim.clip);
-    anim.category = info?.category ?? 'idle';
-    anim.loop = asked.loop ?? info?.loop ?? true;
-    $('anim-loop').setAttribute('aria-pressed', String(anim.loop));
-    return { animator, set, skeleton, ownSkeleton: own !== null };
+    let clip = asked.anim ?? (keepClip ? anim.clip : 'idle');
+    if (!set.get(clip)) clip = 'idle';
+    const info = set.info(clip);
+    const start = {
+      clip,
+      category: info?.category ?? 'idle',
+      loop: asked.loop ?? info?.loop ?? true,
+      inPlace: asked.inPlace ?? anim.inPlace,
+    };
+    return { start, animator, set, skeleton, ownSkeleton: own !== null };
   }
 
   // ---------- panel ----------
@@ -697,6 +699,13 @@ export function createViewer({ avatars, navigate, viewerHref }) {
     }
     clearAvatar();
     scene.add(avatar.scene);
+    if (clips) {
+      const { start, ...parts } = clips;
+      clips = parts;
+      Object.assign(anim, start);
+      $('anim-loop').setAttribute('aria-pressed', String(anim.loop));
+      $('anim-inplace').setAttribute('aria-pressed', String(anim.inPlace));
+    }
     current = { avatar, record, lod, ...clips };
     refreshSnippet();
     $('talk').disabled = false;
